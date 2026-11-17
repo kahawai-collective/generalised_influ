@@ -160,6 +160,36 @@ plot_index <- function(index,
 
 
 
+## Divergence metrics comparing a current index with a previous one. Defined at
+## package level (not exported) so tests/testthat/test-divergence.R can check
+## them against known values; they were previously nested in compare_indices().
+level_divergence = function(current, last) {
+  1-sum(abs(current-last), na.rm = T)/sum(pmax(current, last), na.rm = T)
+}
+
+trend_divergence <- function(current, last, level, mode = "overlap") {
+  
+  df <- data.frame(cur = current, lst = last, lvl = level)
+  
+  # If calculating for overlapping period: Removes any row where either series is NA 
+  if (mode == "overlap")   df <- na.omit(df)
+     
+  smooth_cur  <- predict(loess(cur ~ lvl, data = df, span = 0.9, control = loess.control(surface = "direct"), na.action = na.omit),
+  newdata = data.frame(lvl = df$lvl))
+  smooth_last <- predict(loess(lst ~ lvl, data = df, span = 0.9, control = loess.control(surface = "direct"), na.action = na.omit),
+   newdata = data.frame(lvl = df$lvl))
+  
+  d_cur  <- diff(smooth_cur)
+  d_last <- diff(smooth_last)
+  
+  # Create exponential weights. We want the last year to be the heaviest.
+  weights <- exp(seq(0, 1, length.out = length(d_cur)))
+
+  # Compare the "energy" and direction of the slopes
+  1 - sum(weights*abs(d_cur - d_last), na.rm = TRUE) / (sum(weights*pmax(abs(d_cur), abs(d_last)), na.rm = TRUE)+0.01)
+
+  }
+
 #' Plot multiple CPUE indices for comarison
 #'
 #' Standardises and visualises multiple CPUE time series on a single plot. Supports 
@@ -280,33 +310,6 @@ process_idx <- function(idx, series_set = NULL) {
   # _______________________________________________________________________________
 if(!is.null(alt_CPUE1)) {
   
-
-level_divergence = function(current, last) {
-  1-sum(abs(current-last), na.rm = T)/sum(pmax(current, last), na.rm = T)
-}
-
-trend_divergence <- function(current, last, level, mode = "overlap") {
-  
-  df <- data.frame(cur = current, lst = last, lvl = level)
-  
-  # If calculating for overlapping period: Removes any row where either series is NA 
-  if (mode == "overlap")   df <- na.omit(df)
-     
-  smooth_cur  <- predict(loess(cur ~ lvl, data = df, span = 0.9, control = loess.control(surface = "direct"), na.action = na.omit),
-  newdata = data.frame(lvl = df$lvl))
-  smooth_last <- predict(loess(lst ~ lvl, data = df, span = 0.9, control = loess.control(surface = "direct"), na.action = na.omit),
-   newdata = data.frame(lvl = df$lvl))
-  
-  d_cur  <- diff(smooth_cur)
-  d_last <- diff(smooth_last)
-  
-  # Create exponential weights. We want the last year to be the heaviest.
-  weights <- exp(seq(0, 1, length.out = length(d_cur)))
-
-  # Compare the "energy" and direction of the slopes
-  1 - sum(weights*abs(d_cur - d_last), na.rm = TRUE) / (sum(weights*pmax(abs(d_cur), abs(d_last)), na.rm = TRUE)+0.01)
-
-  }
 
   series_stats <- indices %>%
     ungroup() %>%
