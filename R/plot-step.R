@@ -67,7 +67,8 @@ plot_step <- function(step_df, compare_step_df = NULL, custom_theme = NULL, cust
     df_all_steps <- df_all_steps %>%
       bind_rows(compare_step_df %>%
                   mutate(FacetTarget = Model,
-                         LineType = 'Compare')) 
+                         LineType = 'Compare')) %>%
+      mutate(level = factor(as.character(level)))
             
     # plot housekeeping
     legend_labels <- c(legend_labels, 'Compare'    = paste('Previous update to', max(as.numeric(as.character(compare_step_df$level)))))
