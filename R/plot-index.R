@@ -432,7 +432,7 @@ if(!is.null(alt_CPUE1)) {
 #' @param period_type Reference type one of c('target', 'soft_limit', 'hard_limit').
 #' @param ref_series Index of the reference series in `CPUE_set`.
 #' @param ref_index The name of the reference index component, one of c('BInomial', 'Positive', 'Combined').
-#' @param landings_data Data frame of landings/removals.
+#' @param removals_data Data frame of removals.
 #' @param plot_exploitation Logical; if TRUE, includes the exploitation rate panel.
 #' @param cpue_smooth Logical; applies loess smoothing to the CPUE.
 #' @param bmsy_proxy Numeric proxy value (default 40).
@@ -448,7 +448,7 @@ plot_sos <- function(cidx,
                      period_type='target', 
                      ref_series, 
                      # ref_index = 'Positive', 
-                     landings_data = NULL, 
+                     removals_data = NULL, 
                      plot_exploitation = TRUE, 
                      cpue_smooth = FALSE, 
                      bmsy_proxy = 40,
@@ -587,7 +587,7 @@ plot_sos <- function(cidx,
     scale_x_continuous( breaks=unique(indices$level),limits=range(unique(indices$level))) +
     theme_cowplot() +
     theme(panel.grid.major = element_line(colour = 'grey90')) +
-    (if(plot_exploitation && !is.null(landings_data)){
+    (if(plot_exploitation && !is.null(removals_data)){
       list(
         xlab('') ,  
         custom_theme, 
@@ -609,30 +609,31 @@ plot_sos <- function(cidx,
   # no legend for linetype if there is only one type
   if (length(unique(indices$Index)) == 1) {g1 <- g1 +  scale_linetype(guide = 'none') }
   # no legend for colour if we only plot reference series
-  if (length(unique(indices$Series)) == 1 & !is.null(landings_data)) { g1 <- g1 + guides(color = 'none') }
+  if (length(unique(indices$Series)) == 1 & !is.null(removals_data)) { g1 <- g1 + guides(color = 'none') }
   
   if (cpue_smooth) {g1 <- g1 + geom_smooth(data = this_idx, aes(x=level, y=index))}
   
-  # If no landings data, we exit here
-  if(is.null(landings_data)) return(g1 +guides(linewidth = 'none'))  
+  # If no removals data, we exit here
+  if(is.null(removals_data)) return(g1 +guides(linewidth = 'none'))  
   
   #_____________________________________________________________________________
-  # If have landings data: Removals plot and Exploitation rate plot
+  # If have removals data: Removals plot and Exploitation rate plot
   #_____________________________________________________________________________
   
-  landings <- landings_data %>% filter(destination_type != 'X') %>%
-    group_by(level = as.integer(fishyear)) %>%
-    summarise(landings = sum(gwt, na.rm=T)/1000) %>%
+  removals <- removals_data %>%
+    mutate(level = as.integer(fishyear),
+           removals = gwt/1000) %>%
+    dplyr::select(-fishyear, -gwt) %>%
     inner_join(indices, by = c('level')) %>%
-    mutate(erate = landings/index,
+    mutate(erate = removals/index,
            erate = erate/gmean(erate))
   
   # --- Removals plot ---
   
-  g2 <- ggplot(landings,aes(level, landings))  +
+  g2 <- ggplot(removals,aes(level, removals))  +
     scale_y_continuous('Removals (t)', limits = function(x) c(0, max(pretty(x))), 
                         expand = c(0, 0)) +
-    scale_x_continuous( breaks=unique(landings$level),limits=range(unique(landings$level))) +
+    scale_x_continuous( breaks=unique(removals$level),limits=range(unique(removals$level))) +
     geom_line(color = custom_palette['main'])+
     geom_point(color = custom_palette['main'], size = 2)+
     xlab('') +
@@ -644,8 +645,8 @@ plot_sos <- function(cidx,
   if (plot_exploitation) {
     
     
-    g3 <- ggplot(data = landings %>% filter(is_ref), aes(x=level, y=erate))  +
-      scale_x_continuous('Fishing year',breaks=unique(landings$level),limits=range(unique(landings$level))) +
+    g3 <- ggplot(data = removals %>% filter(is_ref), aes(x=level, y=erate))  +
+      scale_x_continuous('Fishing year',breaks=unique(removals$level),limits=range(unique(removals$level))) +
      # scale_x_continuous('Fishing year')+
       scale_y_continuous('Relative exploitation rate', limits = function(x) c(0, max(pretty(x))), 
                           expand = c(0, 0)) +
@@ -656,7 +657,7 @@ plot_sos <- function(cidx,
       theme(axis.text.x = element_text(angle = 45, vjust = 1, margin = margin(t = 15))) +
       custom_theme +
       if(!is.null(ref_period)){
-        geom_hline(yintercept=ref_mean(landings$erate[ landings$is_ref & landings$level %in% ref_period])/ref_mult,
+        geom_hline(yintercept=ref_mean(removals$erate[ removals$is_ref & removals$level %in% ref_period])/ref_mult,
                    linetype='longdash', col='seagreen')
       } 
         
