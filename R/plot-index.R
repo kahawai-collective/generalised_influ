@@ -711,12 +711,12 @@ g3 <- g3 +
     plot_out <- plot_combined
 }
   if(!is.null(ref_period)){
-  plot_combined@meta$below_target <- below_target
-  plot_combined@meta$idxVsTarget <- idxVsTarget
-  plot_combined@meta$statusChange <- statusChange  
+  plot_out@meta$below_target <- below_target
+  plot_out@meta$idxVsTarget <- idxVsTarget
+  plot_out@meta$statusChange <- statusChange  
   }
 
-  return(plot_combined)
+  return(plot_out)
   }
 
 #' Caption caveat for years whose variance was not estimable
