@@ -614,7 +614,9 @@ plot_sos <- function(cidx,
   if (cpue_smooth) {g1 <- g1 + geom_smooth(data = this_idx, aes(x=level, y=index))}
   
   # If no removals data, we exit here
-  if(is.null(removals_data)) return(g1 +guides(linewidth = 'none'))  
+  if(is.null(removals_data)) { plot_out <- g1 +guides(linewidth = 'none')}
+  
+  else {
   
   #_____________________________________________________________________________
   # If have removals data: Removals plot and Exploitation rate plot
@@ -706,11 +708,13 @@ g3 <- g3 +
             plot.margin = margin(t = 20, r = 2, b = 2, l = 2))
   }
   
+    plot_out <- plot_combined
+}
   if(!is.null(ref_period)){
-  plot_combined@meta$below_target <- below_target
-  plot_combined@meta$idxVsTarget <- idxVsTarget
-  plot_combined@meta$statusChange <- statusChange  
+  plot_out@meta$below_target <- below_target
+  plot_out@meta$idxVsTarget <- idxVsTarget
+  plot_out@meta$statusChange <- statusChange  
   }
 
-  return(plot_combined)
+  return(plot_out)
   }
