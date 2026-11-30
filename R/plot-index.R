@@ -714,3 +714,61 @@ g3 <- g3 +
 
   return(plot_combined)
   }
+
+#' Caption caveat for years whose variance was not estimable
+#'
+#' \code{get_index()} drops year effects with a very high variance (see its \code{max_se}). A year
+#' dropped from the occurrence component still has a combined index, equal to the positive index,
+#' whose plotted interval then understates the true uncertainty. This returns a red sentence saying
+#' so, to append to the caption of any plot of the index that shows intervals. Flagged years with no
+#' plotted value (dropped from the component shown) are named in a second sentence.
+#'
+#' @param index An index as returned by \code{get_index()}, or the \code{cidx} table written from
+#'   it. Rows are flagged by a logical column \code{variance_estimable}; a table without the
+#'   column (older indices) has no flagged years.
+#' @param series Series name used in the sentence. Defaults to the \code{Series} column when
+#'   present (one sentence per series).
+#' @param format \code{"html"} (red span, for the review app and Quarto/Typst captions),
+#'   \code{"latex"} (\code{\\textcolor\{red\}}) or \code{"plain"}.
+#' @param component Keep only rows of these \code{Index} values (for example \code{"Binomial"} for the
+#'   occurrence plot, \code{"Positive"} for the positive plot).
+#' @return A character string beginning with a space, or \code{""} when no year is flagged.
+#' @export
+variance_caveat <- function(index, series = NULL, format = c("html", "latex", "plain"), component = NULL) {
+  format <- match.arg(format)
+  if (is.null(index) || !"variance_estimable" %in% names(index)) return("")
+  index <- as.data.frame(index)
+  if (!is.null(component) && "Index" %in% names(index)) index <- index[index$Index %in% component, , drop = FALSE]
+  index <- index[!is.na(index$variance_estimable) & !index$variance_estimable, , drop = FALSE]
+  if (!nrow(index)) return("")
+  if (is.null(series)) series <- if ("Series" %in% names(index)) as.character(index$Series) else NA_character_
+  if (length(series) == 1L) series <- rep(series, nrow(index))
+  # A flagged year has a plotted standardised value if a standardised row of it is not NA. The long
+  # format drops the NA rows, so a year dropped from the component has only unstandardised rows.
+  has_value <- !is.na(index$mean) & (if ("is_stan" %in% names(index)) index$is_stan %in% TRUE else TRUE)
+  yr_txt <- function(yrs) {
+    yrs <- unique(as.character(yrs))
+    if (length(yrs) == 1L) paste("year", yrs) else
+      paste("years", paste(yrs[-length(yrs)], collapse = ", "), "and", yrs[length(yrs)])
+  }
+  sentence <- function(yrs, s, kind) {
+    where <- if (!is.na(s)) paste0(" in series ", s) else ""
+    paste0("For ", yr_txt(yrs), where, ", the variance was not estimable, and ",
+           if (kind == "value") "the plotted variance therefore underestimates the true variance."
+           else "the standardised index for the year is therefore not plotted.")
+  }
+  parts <- character()
+  for (s in unique(series)) {
+    sel <- if (is.na(s)) is.na(series) else (!is.na(series) & series == s)
+    if (any(sel & has_value)) parts <- c(parts, sentence(index$level[sel & has_value], s, "value"))
+    omitted <- setdiff(as.character(index$level[sel & !has_value]), as.character(index$level[sel & has_value]))
+    if (length(omitted)) parts <- c(parts, sentence(omitted, s, "omitted"))
+  }
+  if (!length(parts)) return("")
+  txt <- paste(parts, collapse = " ")
+  txt <- switch(format,
+                html  = paste0("<span style=\"color:red\">", txt, "</span>"),
+                latex = paste0("\\textcolor{red}{", txt, "}"),
+                plain = txt)
+  paste0(" ", txt)
+}

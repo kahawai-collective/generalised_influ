@@ -161,8 +161,17 @@ get_unstandardised <- function(fit, year = NULL, rescale = 1, predictor = NULL) 
 #' @param rescale Scale factor for the series. Defaults to 1.
 #' @param pred_grid A \code{data.frame} for predictions. Required for \code{sdmTMB} 
 #'   to define the spatial area for integration.
-#' #'
-#' @return A Dataframe containing indices
+#' @param max_se GLM and survreg only. A year effect whose standard error on the link scale
+#'   exceeds this value, or which cannot be estimated (\code{NA}), is poorly estimated and is
+#'   dropped from the draws after the fit (the model and its data are not changed). This covers
+#'   complete and quasi separation in the occurrence model (every or nearly every record of a year
+#'   positive or zero, e.g. coefficient 15, SE 200) and indeterminate year effects in the positive
+#'   model. A year dropped from the occurrence component has no standardised occurrence index and
+#'   the combined index takes the positive index for it (multiplied by 1). A year dropped from the
+#'   positive component has no positive or combined index. \code{NULL} switches this off. The
+#'   dropped years are flagged in the column \code{variance_estimable} of the output.
+#' @return A Dataframe containing indices. The column \code{variance_estimable} is \code{FALSE}
+#'   for index values of years whose variance was not estimable (see \code{max_se}).
 #' @importFrom stats coefficients vcov formula model.frame model.matrix delete.response terms aggregate quantile median
 #' @importFrom dplyr select mutate group_by ungroup summarise across everything rename left_join bind_rows
 #' @importFrom tidyr pivot_longer pivot_wider expand_grid
@@ -173,7 +182,7 @@ get_unstandardised <- function(fit, year = NULL, rescale = 1, predictor = NULL) 
 #' @export
 #'
 #'
-get_index <- function(fit, hurdle_fit = NULL, year = NULL, probs = c(0.025, 0.975), rescale = 1, pred_grid = NULL,  format = 'long', ...) {
+get_index <- function(fit, hurdle_fit = NULL, year = NULL, probs = c(0.025, 0.975), rescale = 1, pred_grid = NULL,  format = 'long', max_se = 5, ...) {
   
   if  (!inherits(fit, c("sdmTMB", "glm", "survreg", "brmsfit"))) stop("This model class is not supported.")
   
@@ -204,14 +213,24 @@ get_index <- function(fit, hurdle_fit = NULL, year = NULL, probs = c(0.025, 0.97
     #  model <- if (length(spatiotemporal$formula)==2)  = 1
     predict_sim <- predict(fit, newdata = pred_grid, return_tmb_object = TRUE, nsim = 1000, model = 1, type = "response")
     # generate draws of indices
-    draws$Binomial <- sdmTMB::get_index_sims(predict_sim, return_sims = T) %>% # need to think about the area here
-      rename(level = !!sym(year)) 
+    # The binomial draws are on the response (probability) scale, but
+    # get_index_sims() assumes log-space input by default (area_function adds
+    # log(area); agg_function is sum(exp(x))), which gave sum(exp(p)) rather than
+    # the sum of probabilities over the grid. Aggregate on the response scale
+    # (unit cell area, as before). The positive component below is requested on
+    # the link scale, so the defaults are correct there.
+    draws$Binomial <- sdmTMB::get_index_sims(predict_sim, return_sims = T,
+                                             area_function = function(x, area) x * area,
+                                             agg_function = function(x) sum(x)) %>% # need to think about the area here
+      rename(level = !!sym(year)) %>%
+      mutate(level = match_year_type(level, yrs))
     
     #  Positive Index  
     predict_sim <- predict(fit, newdata = pred_grid, return_tmb_object = TRUE, nsim = 1000, model = 2)
     # generate draws of indices
     draws$Positive <- sdmTMB::get_index_sims(predict_sim, return_sims = T) %>% # need to think about the area here
-      rename(level = !!sym(year)) 
+      rename(level = !!sym(year)) %>%
+      mutate(level = match_year_type(level, yrs))
     
     
     
@@ -298,6 +317,11 @@ get_index <- function(fit, hurdle_fit = NULL, year = NULL, probs = c(0.025, 0.97
         # Different process for binomial component
         if (!is.null(this_model$family$family) && any(this_model$family$family %in% c("bernoulli", "binomial"))){
           
+          # Year effects with a very high variance are poorly estimated (e.g. separation: all or
+          # nearly all records of a year positive or zero). They are dropped from the draws after
+          # the fit, see poorly_estimated_years().
+          dropped <- poorly_estimated_years(cfs, V, year, yrs, max_se)
+          
           rows = c(1,which(substr(row.names(V),
                                   1,
                                   nchar(year))==year))
@@ -308,15 +332,17 @@ get_index <- function(fit, hurdle_fit = NULL, year = NULL, probs = c(0.025, 0.97
                                  mean)$unstan)[1]
           cfs[1] <- int
           
-          bin <- mvtnorm::rmvnorm(1000,cfs,V)[,rows]
+          bin <- draw_coefs(1000, cfs, V)[,rows]
           bin <- cbind(inv_logit(bin[,1]),inv_logit(bin[,1] + bin[,2:length(yrs)]))
+          colnames(bin) <- as.character(yrs)
           
-          draws <- bin
+          draws <- bin[, !(colnames(bin) %in% dropped), drop = FALSE]
         } else {
           # Positive model component
           
           # Create draws of model coeffs
-          beta_draws <- mvtnorm::rmvnorm(1000,cfs,V)
+          beta_draws <- draw_coefs(1000, cfs, V)
+          dropped <- poorly_estimated_years(cfs, V, year, yrs, max_se)
           
           # Force the levels in newdata to match the levels in raw_data
           for (col_name in names(newdata)) {
@@ -336,19 +362,22 @@ get_index <- function(fit, hurdle_fit = NULL, year = NULL, probs = c(0.025, 0.97
           
           # Predicted response for new data
           draws <- exp(beta_draws %*% t(X))
+          colnames(draws) <- as.character(yrs)   # not the design-matrix row names ("1", "2", ...)
+          draws <- draws[, !(colnames(draws) %in% dropped), drop = FALSE]
           
         }
         
         # Rearrange df for index derivation
-        colnames(draws) <- yrs
+        if (is.null(colnames(draws))) colnames(draws) <- yrs
         
         draws <- draws %>%
           as.data.frame() %>%
           mutate(.iteration = row_number()) %>%
           pivot_longer(cols = -.iteration,
                        names_to = 'level',
-                       names_transform = list(level = as.factor),
+                       names_transform = list(level = ~ factor(.x, levels = as.character(yrs))),
                        values_to = '.value') 
+        attr(draws, "dropped") <- dropped
         
       }
       return(draws)
@@ -361,9 +390,20 @@ get_index <- function(fit, hurdle_fit = NULL, year = NULL, probs = c(0.025, 0.97
   # This step is common to all models
   
   # Derive Combined index if two models exist.
+  # Year effects dropped from the draws (see max_se), by component
+  dropped_bin <- attr(draws[["Binomial"]], "dropped")
+  dropped_pos <- attr(draws[["Positive"]], "dropped")
   if(length(draws)==2){
-    draws$Combined <- draws$Positive
-    draws$Combined$.value <- draws$Positive$.value * draws$Binomial$.value
+    # The combined index is positive x binomial for each draw. A year dropped from the binomial
+    # component takes the positive index (multiplied by 1). A year dropped from the positive
+    # component has no draws and no combined index.
+    bin_part <- draws$Binomial[, c(".iteration", "level", ".value")]
+    names(bin_part)[3] <- ".value.bin"
+    draws$Combined <- dplyr::left_join(draws$Positive, bin_part, by = c(".iteration", "level")) %>%
+      mutate(.value.bin = ifelse(as.character(level) %in% dropped_bin, 1, .value.bin),
+             .value = .value * .value.bin) %>%
+      select(-.value.bin)
+    attr(draws$Combined, "dropped") <- union(dropped_bin, dropped_pos)
   }
   
   # Do geometric mean transformation to draws, then summarise each year to the
@@ -383,7 +423,7 @@ get_index <- function(fit, hurdle_fit = NULL, year = NULL, probs = c(0.025, 0.97
         rel_idx = exp(log(.value) - mean(log(.value)))
       ) %>%
       ungroup() %>%
-      group_by(level) %>%
+      group_by(level, .drop = FALSE) %>%
       summarise(
         stan_unscaled = as.numeric(mean(.value)),
         stanLower_unscaled = as.numeric(quantile(.value, 0.025)),
@@ -391,7 +431,9 @@ get_index <- function(fit, hurdle_fit = NULL, year = NULL, probs = c(0.025, 0.97
         stan = as.numeric(mean(rel_idx)),
         stanLower = as.numeric(quantile(rel_idx, 0.025)),
         stanUpper = as.numeric(quantile(rel_idx, 0.975))
-      )
+      ) %>%
+      mutate(across(where(is.numeric), ~ ifelse(is.nan(.x), NA_real_, .x)))
+    if (is.factor(draws[[idx]]$level)) index_stan <- index_stan[!is.na(index_stan$level), ]
     
     # Unstan indices
     if (idx != 'Combined'){
@@ -409,13 +451,22 @@ get_index <- function(fit, hurdle_fit = NULL, year = NULL, probs = c(0.025, 0.97
   
   indices_wide <- bind_rows(indices, .id = "Index")
   
+  # Variance flag: FALSE for the years whose variance was not estimable. Where such a year still
+  # has a value (the combined index, which takes the positive index for a year dropped from the
+  # occurrence component) its interval understates the true uncertainty. The values and intervals of
+  # the dropped component itself are NA.
+  dropped_by <- list(Binomial = dropped_bin, Positive = dropped_pos,
+                     Combined = union(dropped_bin, dropped_pos))
+  indices_wide$variance_estimable <- !vapply(seq_len(nrow(indices_wide)), function(i)
+    as.character(indices_wide$level[i]) %in% dropped_by[[indices_wide$Index[i]]], TRUE)
+  
   if(format == 'wide'){
   return(indices_wide)
   }
   else{
     indices_long <- indices_wide %>%
       pivot_longer(
-        cols = -c(level, Index),
+        cols = -c(level, Index, variance_estimable),
         names_to = c("is_stan", "stat", "is_scaled"),
         names_pattern = "^(stan|unstan)(Lower|Upper)?_?(unscaled)?$",
         values_drop_na = TRUE
@@ -436,4 +487,52 @@ get_index <- function(fit, hurdle_fit = NULL, year = NULL, probs = c(0.025, 0.97
       )
     return(indices_long)
   }
+}
+
+# sdmTMB::get_index_sims() returns the time column as numeric (the factor
+# labels converted to numbers), whereas get_unstandardised() keeps the model's
+# own type (e.g. a factor). Restore the model's type so the two can be joined
+# and the output `level` matches the other model classes.
+match_year_type <- function(level, yrs) {
+  if (is.factor(yrs)) {
+    factor(as.character(level), levels = levels(yrs))
+  } else {
+    level
+  }
+}
+
+
+#' Year effects of a GLM that are poorly estimated
+#'
+#' @param cfs,V Coefficients and their covariance matrix.
+#' @param year Name of the year variable.
+#' @param yrs Year levels, the first being the baseline.
+#' @param max_se Standard error (link scale) above which an effect is poorly estimated;
+#'   \code{NULL} returns no years.
+#' @return Character vector of the year levels (never the baseline) whose effect is \code{NA} or has
+#'   a standard error above \code{max_se}.
+#' @keywords internal
+poorly_estimated_years <- function(cfs, V, year, yrs, max_se = 5) {
+  if (is.null(max_se)) return(character())
+  lv <- as.character(yrs)[-1]
+  nm <- paste0(year, lv)
+  se <- sqrt(diag(V))
+  names(se) <- names(cfs)
+  bad <- vapply(nm, function(n) !n %in% names(cfs) || is.na(cfs[[n]]) || !is.finite(se[[n]]) || se[[n]] > max_se, TRUE)
+  if (!is.na(se[1]) && is.finite(se[1]) && se[1] > max_se)
+    warning("The baseline year (intercept) is poorly estimated (SE ", signif(se[1], 3),
+            "), so the other year effects are too. It cannot be dropped without refitting; ",
+            "the index is unchanged for this component.", call. = FALSE)
+  lv[bad]
+}
+
+#' Draw coefficient vectors, skipping coefficients that could not be estimated
+#'
+#' Aliased coefficients (\code{NA}) contribute zero, as in \code{predict()}.
+#' @keywords internal
+draw_coefs <- function(n, cfs, V) {
+  ok <- !is.na(cfs)
+  out <- matrix(0, n, length(cfs), dimnames = list(NULL, names(cfs)))
+  out[, ok] <- mvtnorm::rmvnorm(n, cfs[ok], V[ok, ok, drop = FALSE])
+  out
 }

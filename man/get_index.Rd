@@ -12,6 +12,7 @@ get_index(
   rescale = 1,
   pred_grid = NULL,
   format = "long",
+  max_se = 5,
   ...
 )
 }
@@ -30,11 +31,21 @@ for uncertainty intervals. Defaults to \code{c(0.025, 0.975)}.}
 \item{rescale}{Scale factor for the series. Defaults to 1.}
 
 \item{pred_grid}{A \code{data.frame} for predictions. Required for \code{sdmTMB} 
-  to define the spatial area for integration.
-#'}
+to define the spatial area for integration.}
+
+\item{max_se}{GLM and survreg only. A year effect whose standard error on the link scale
+exceeds this value, or which cannot be estimated (\code{NA}), is poorly estimated and is
+dropped from the draws after the fit (the model and its data are not changed). This covers
+complete and quasi separation in the occurrence model (every or nearly every record of a year
+positive or zero, e.g. coefficient 15, SE 200) and indeterminate year effects in the positive
+model. A year dropped from the occurrence component has no standardised occurrence index and
+the combined index takes the positive index for it (multiplied by 1). A year dropped from the
+positive component has no positive or combined index. \code{NULL} switches this off. The
+dropped years are flagged in the column \code{variance_estimable} of the output.}
 }
 \value{
-A Dataframe containing indices
+A Dataframe containing indices. The column \code{variance_estimable} is \code{FALSE}
+  for index values of years whose variance was not estimable (see \code{max_se}).
 }
 \description{
 A unified interface to extract temporal indices from \code{sdmTMB}, \code{glm}, 

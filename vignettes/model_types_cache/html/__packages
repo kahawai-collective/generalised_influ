@@ -1,0 +1,10 @@
+sdmTMB
+Rcpp
+brms
+dplyr
+ggplot2
+patchwork
+Ginflu
+tidyr
+cowplot
+mvtnorm

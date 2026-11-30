@@ -10,7 +10,7 @@ vignette: >
   %\VignetteEncoding{UTF-8}
 ---
 
-```{r setup, include = FALSE}
+```{r setup, include=FALSE}
 knitr::opts_chunk$set(
   collapse = TRUE,
   comment = "#>",
@@ -38,12 +38,14 @@ This vignette demonstrates the workflow end-to-end:
    fished create strong confounding that the influence diagnostics are designed
    to detect.
 2. **Fit GLM-based models** (binomial and lognormal positive) and extract
-   indices and influence diagnostics using `Ginflu`.
-3. **Fit brms Bayesian models** to the same data and show that `get_index()`,
-   `get_step()`, and `plot_bayesian_cdi()` work on `brmsfit` objects.
+   indices and influence diagnostics using `Ginflu`, including step-plots,
+   CDI plots, RIC plots, and DHARMa residual diagnostics.
+3. **Fit brms Bayesian models** to the same data and show that `get_index()`
+   and `plot_index()` work on `brmsfit` objects.
 4. **Fit sdmTMB spatio-temporal models** to the same data and show that the
-   same `get_*` / `plot_*` interface applies (CDI plots are not yet supported
-   for sdmTMB).
+   same `get_*` / `plot_*` interface applies.
+5. **Compare models** across types using `compare_indices()` and the comparison
+   functionality in `plot_step()` and `cdi_plot_with_indicators()`.
 
 ```{r packages}
 library(sdmTMB)
@@ -163,6 +165,13 @@ dat$encounter     <- rbinom(n_obs, 1, dat$p_encounter)
 dat$positive_catch <- rlnorm(n_obs, log(dat$mu_positive), 0.6)
 dat$catch         <- dat$encounter * dat$positive_catch
 
+# Approximate positions for the residual diagnostics: area centres plus a fixed
+# offset within each area. No random numbers are drawn, so the simulation above
+# is unchanged.
+area_idx <- as.integer(dat$area)
+dat$lon <- 170 + (area_idx - 1) %% 3  + ((seq_len(n_obs) * 37) %% 100) / 100
+dat$lat <- -40 + (area_idx - 1) %/% 3 + ((seq_len(n_obs) * 53) %% 100) / 100
+
 # Create positive-only subset and log-catch
 dat$log_catch <- ifelse(dat$catch > 0, log(dat$catch), NA)
 dat_pos <- dat |> filter(catch > 0)
@@ -171,7 +180,7 @@ dat_pos <- dat |> filter(catch > 0)
 A quick look at the data confirms the structure: many zeros whose proportion
 covaries with abundance, and positive catches that track the trend.
 
-```{r data-summary, fig.height = 3.5}
+```{r data-summary, fig.height=3.5}
 dat |>
   mutate(year = as.integer(as.character(fyear))) |>
   group_by(year) |>
@@ -209,8 +218,17 @@ glm_pos <- glm(log_catch ~ fyear + area + vessel + season,
 
 ## Extracting indices with `get_index`
 
-`get_index()` works on any supported model class. It returns a data frame with
-unstandardised and standardised index values plus confidence intervals.
+`get_index()` works on any supported model class. It returns a long-format data
+frame with one row per year, index component (`Index`: `Positive`, `Binomial`
+or `Combined`) and series. The columns `is_stan` and `is_scaled` identify the
+series (unstandardised or standardised, and rescaled to a geometric mean of one
+or not). `mean` holds the index and `Lower` and `Upper` the 2.5% and 97.5%
+quantiles of the standardised series. `format = "wide"` returns one row per
+year instead.
+
+Standardised indices are summarised from 1000 random draws of the model
+coefficients, so repeated calls differ slightly. Call `set.seed()` first for a
+reproducible index.
 
 ```{r glm-index}
 idx_bin <- get_index(glm_bin)
@@ -227,57 +245,125 @@ head(idx_pos)
 `plot_index()` takes the output of `get_index()` and produces a standardised
 index plot with the unstandardised series overlaid.
 
-```{r glm-plot-index-bin, fig.cap = "Binomial (encounter) index from GLM."}
+```{r glm-plot-index-bin, fig.cap="Binomial (encounter) index from GLM."}
 plot_index(idx_bin)
 ```
 
-```{r glm-plot-index-pos, fig.cap = "Positive catch index from GLM."}
+```{r glm-plot-index-pos, fig.cap="Positive catch index from GLM."}
 plot_index(idx_pos)
 ```
 
-## Step-plots with `get_step` and `plot_step2`
+## Step-plots with `get_step` and `plot_step`
 
 The step-plot shows how the standardised index changes as covariates are
 sequentially added to the model. `get_step()` refits the model with terms added
-one at a time and collects the index at each step.
+one at a time and collects the index at each step. It returns a list with two
+components: `step_indices` (a long-format index data frame with a `Model` column
+naming each step, used for plotting) and `step_summary` (a table of model fit
+statistics at each step).
+
+`get_step()` refits the model with `update()`, which looks up the data by the
+name used in the original `glm()` call. Fit the models in the same environment
+that `get_step()` is called from, as done here.
 
 ```{r glm-step-bin}
 step_bin <- get_step(glm_bin)
 ```
 
-```{r glm-step-bin-plot, fig.height = 8, fig.cap = "Step-plot for the binomial GLM."}
-plot_step2(step_bin)
+```{r glm-step-bin-summary}
+knitr::kable(step_bin$step_summary, digits = 2,
+             caption = "Model fit at each step for the binomial GLM.")
+```
+
+```{r glm-step-bin-plot, fig.height=8, fig.cap="Step-plot for the binomial GLM."}
+plot_step(step_bin$step_indices)
 ```
 
 ```{r glm-step-pos}
 step_pos <- get_step(glm_pos)
 ```
 
-```{r glm-step-pos-plot, fig.height = 8, fig.cap = "Step-plot for the positive GLM."}
-plot_step2(step_pos)
+```{r glm-step-pos-summary}
+knitr::kable(step_pos$step_summary, digits = 2,
+             caption = "Model fit at each step for the positive GLM.")
 ```
 
-## CDI plots with `plot_cdi`
+```{r glm-step-pos-plot, fig.height=8, fig.cap="Step-plot for the positive GLM."}
+plot_step(step_pos$step_indices)
+```
+
+## CDI plots with `cdi_plot_with_indicators`
 
 The CDI (Coefficient-Distribution-Influence) plot provides a diagnostic summary
 for each covariate: estimated coefficients (top-left), data distribution
 across years (bottom-left), and the year-specific influence of the covariate
-on the index (bottom-right).
+on the index (bottom-right). `cdi_plot_with_indicators()` takes the output of
+`get_preds()` and returns a named list with one plot per model term.
 
-```{r glm-cdi-bin, fig.height = 7, fig.width = 8, fig.cap = "CDI plots for the binomial GLM.", results = "hide"}
-plot_cdi(glm_bin)
+```{r glm-cdi-setup}
+cdi_bin <- cdi_plot_with_indicators(get_preds(glm_bin))
+cdi_pos <- cdi_plot_with_indicators(get_preds(glm_pos))
+names(cdi_pos)
 ```
 
-```{r glm-cdi-pos, fig.height = 7, fig.width = 8, fig.cap = "CDI plots for the positive GLM.", results = "hide"}
-plot_cdi(glm_pos)
+```{r glm-cdi-bin, fig.height=7, fig.width=8, fig.cap="CDI plot for the vessel term of the binomial GLM."}
+cdi_bin[["Vessel"]]
+```
+
+```{r glm-cdi-pos, fig.height=7, fig.width=8, fig.cap="CDI plot for the vessel term of the positive GLM."}
+cdi_pos[["Vessel"]]
+```
+
+## RIC plots with `plot_RIC`
+
+The RIC (Residual Implied CPUE) plot decomposes the model residuals by a
+grouping variable (such as spatial area or vessel class) to reveal whether the
+model is fitting equally well across groups. For each group, the implied CPUE
+(standardised index adjusted by residuals) is plotted alongside the overall
+standardised index. Systematic departures indicate that the grouping variable
+is interacting with the annual trend in ways not captured by the current model.
+The number of records (n) and the Pearson correlation between implied and
+standardised indices ($\rho$) are shown in each panel.
+
+```{r glm-ric-pos, fig.height=8, fig.cap="RIC plot for the positive GLM, grouped by area."}
+plot_RIC(glm_pos, grouping_var = "area")
+```
+
+```{r glm-ric-bin, fig.height=8, fig.cap="RIC plot for the binomial GLM, grouped by vessel."}
+plot_RIC(glm_bin, grouping_var = "vessel")
+```
+
+## DHARMa residual diagnostics with `get_DHARMAres` and `plot_DHARMares`
+
+`get_DHARMAres()` simulates [DHARMa](https://cran.r-project.org/package=DHARMa)
+scaled residuals for a fitted model and attaches them to the model data and
+coordinates. `plot_DHARMares()` takes that object and produces a four-panel
+diagnostic plot. Clockwise from the top-left: a histogram of residuals against
+the expected uniform distribution (red curve), residuals vs. rank-transformed
+fitted values with quantile regression lines (red = significant departure), a
+uniform QQ-plot, and observed vs. fitted values on a log scale. This provides a
+model-agnostic assessment of fit for both GLM and survival regression models.
+The data need columns for latitude and longitude (here `lat` and `lon`).
+
+```{r glm-dharma-setup}
+dharma_pos <- get_DHARMAres(glm_pos)
+dharma_bin <- get_DHARMAres(glm_bin)
+```
+
+```{r glm-dharma-pos, fig.width=22, fig.height=18, out.width="100%", fig.cap="DHARMa residuals for the positive GLM."}
+plot_DHARMares(dharma_pos)
+```
+
+```{r glm-dharma-bin, fig.width=22, fig.height=18, out.width="100%", fig.cap="DHARMa residuals for the binomial GLM."}
+plot_DHARMares(dharma_bin)
 ```
 
 # brms Bayesian standardisation
 
-`Ginflu` has first-class support for Bayesian models fitted with `brms`. The
-same `get_index()` / `get_step()` / `plot_index()` / `plot_step2()` functions
-accept `brmsfit` objects directly. For CDI diagnostics, the Bayesian-specific
-`plot_bayesian_cdi()` function leverages the full posterior distribution.
+`Ginflu` supports Bayesian models fitted with `brms` for index extraction. The
+same `get_index()` and `plot_index()` functions accept `brmsfit` objects
+directly. `get_step()`, `get_preds()` and the CDI plots are not available for
+`brmsfit` objects.
 
 ## Fitting the models
 
@@ -285,7 +371,7 @@ We fit the same model structure as the GLM section. Keeping chains and
 iterations low makes the vignette practical to knit; for real analyses use at
 least 4 chains and 2000 iterations.
 
-```{r brms-fit, cache = TRUE, results = "hide"}
+```{r brms-fit, cache=TRUE, results="hide"}
 brm_bin <- brm(
   encounter ~ fyear + area + vessel + season,
   data    = dat,
@@ -306,9 +392,9 @@ brm_pos <- brm(
 ## Extracting indices with `get_index`
 
 `get_index()` draws from the posterior predictive distribution and returns the
-same tidy data frame as for GLMs.
+same long-format data frame as for GLMs.
 
-```{r brms-index, cache = TRUE}
+```{r brms-index, cache=TRUE}
 idx_brm_bin <- get_index(brm_bin)
 idx_brm_pos <- get_index(brm_pos)
 ```
@@ -320,53 +406,12 @@ head(idx_brm_pos)
 
 ## Index plots with `plot_index`
 
-```{r brms-plot-index-bin, fig.cap = "Binomial (encounter) index from brms."}
+```{r brms-plot-index-bin, fig.cap="Binomial (encounter) index from brms."}
 plot_index(idx_brm_bin)
 ```
 
-```{r brms-plot-index-pos, fig.cap = "Positive catch index from brms."}
+```{r brms-plot-index-pos, fig.cap="Positive catch index from brms."}
 plot_index(idx_brm_pos)
-```
-
-## Step-plots with `get_step` and `plot_step2`
-
-`get_step()` refits the model with terms added sequentially. Because each
-update requires a new MCMC run, this step is slower for brms than for GLMs;
-caching is recommended.
-
-```{r brms-step-bin, cache = TRUE}
-step_brm_bin <- get_step(brm_bin)
-```
-
-```{r brms-step-bin-plot, fig.height = 8, fig.cap = "Step-plot for the brms binomial model."}
-plot_step2(step_brm_bin)
-```
-
-```{r brms-step-pos, cache = TRUE}
-step_brm_pos <- get_step(brm_pos)
-```
-
-```{r brms-step-pos-plot, fig.height = 8, fig.cap = "Step-plot for the brms positive model."}
-plot_step2(step_brm_pos)
-```
-
-## Bayesian CDI plots with `plot_bayesian_cdi`
-
-`plot_bayesian_cdi()` is the Bayesian counterpart of `plot_cdi()`. It uses the
-posterior samples of the coefficients and the influence metric to draw violin
-plots for categorical covariates (or ribbon plots for continuous ones), together
-with the data distribution bubble chart.
-
-```{r brms-cdi-vessel-bin, fig.height = 7, fig.width = 8, fig.cap = "Bayesian CDI for vessel effect (binomial model)."}
-plot_bayesian_cdi(brm_bin, xfocus = "vessel", yfocus = "fyear")
-```
-
-```{r brms-cdi-area-bin, fig.height = 7, fig.width = 8, fig.cap = "Bayesian CDI for area effect (binomial model)."}
-plot_bayesian_cdi(brm_bin, xfocus = "area", yfocus = "fyear")
-```
-
-```{r brms-cdi-vessel-pos, fig.height = 7, fig.width = 8, fig.cap = "Bayesian CDI for vessel effect (positive model)."}
-plot_bayesian_cdi(brm_pos, xfocus = "vessel", yfocus = "fyear")
 ```
 
 # sdmTMB spatio-temporal standardisation
@@ -416,7 +461,7 @@ The first component models encounter probability (binomial), the second models
 positive catch rates (lognormal). Spatial random fields account for
 unmeasured spatial variation.
 
-```{r sdm-fit, results = "hide"}
+```{r sdm-fit, results="hide"}
 fit_sdm <- sdmTMB(
   catch ~ fyear + vessel + season,
   data = dat,
@@ -434,24 +479,35 @@ sanity(fit_sdm)
 
 ## Extracting indices
 
-`get_index()` recognises the sdmTMB model class. The `predictor` argument
-selects the model component: `1` for binomial, `2` for positive.
+`get_index()` recognises the sdmTMB model class. It predicts both model
+components over the prediction grid in one call, sums the predictions over the
+grid cells in each year, and returns the `Binomial`, `Positive` and `Combined`
+(binomial multiplied by positive) indices in the same long format as for the
+other model classes.
 
 ```{r sdm-index}
-idx_sdm_bin <- get_index(fit_sdm, pred_grid = pred_grid, predictor = 1)
-idx_sdm_pos <- get_index(fit_sdm, pred_grid = pred_grid, predictor = 2)
+idx_sdm <- get_index(fit_sdm, pred_grid = pred_grid)
+```
+
+```{r sdm-index-table}
+table(idx_sdm$Index)
 ```
 
 ## Index plots
 
-The same `plot_index()` function works seamlessly.
+The same `plot_index()` function works seamlessly. The `component` argument
+selects the index to plot.
 
-```{r sdm-plot-index-bin, fig.cap = "Binomial index from sdmTMB."}
-plot_index(idx_sdm_bin)
+```{r sdm-plot-index-bin, fig.cap="Binomial index from sdmTMB."}
+plot_index(idx_sdm, component = "Binomial")
 ```
 
-```{r sdm-plot-index-pos, fig.cap = "Positive index from sdmTMB."}
-plot_index(idx_sdm_pos)
+```{r sdm-plot-index-pos, fig.cap="Positive index from sdmTMB."}
+plot_index(idx_sdm, component = "Positive")
+```
+
+```{r sdm-plot-index-comb, fig.cap="Combined index from sdmTMB."}
+plot_index(idx_sdm, component = "Combined")
 ```
 
 ## Step-plots
@@ -463,20 +519,97 @@ for sdmTMB, also adds the spatial and spatiotemporal fields as final steps.
 step_sdm_bin <- get_step(fit_sdm, pred_grid = pred_grid, predictor = 1)
 ```
 
-```{r sdm-step-bin-plot, fig.height = 8, fig.cap = "Step-plot for the sdmTMB binomial component."}
-plot_step2(step_sdm_bin)
+```{r sdm-step-bin-plot, fig.height=8, fig.cap="Step-plot for the sdmTMB binomial component."}
+plot_step(step_sdm_bin$step_indices)
 ```
 
 ```{r sdm-step-pos}
 step_sdm_pos <- get_step(fit_sdm, pred_grid = pred_grid, predictor = 2)
 ```
 
-```{r sdm-step-pos-plot, fig.height = 8, fig.cap = "Step-plot for the sdmTMB positive component."}
-plot_step2(step_sdm_pos)
+```{r sdm-step-pos-plot, fig.height=8, fig.cap="Step-plot for the sdmTMB positive component."}
+plot_step(step_sdm_pos$step_indices)
 ```
 
-> **Note:** CDI plots are not yet implemented for sdmTMB models. This
-> functionality will be added in a future release.
+# Model comparison
+
+A common task in CPUE standardisation is comparing indices across different
+modelling approaches, or between the current analysis and a previous one.
+`Ginflu` provides two complementary tools for this.
+
+## Comparing indices with `compare_indices`
+
+`compare_indices()` overlays the standardised index of the current analysis on
+one or two alternative series (for example, the previous year's accepted series
+or a reproduced original) rescaled to a common geometric mean over the years
+they share. It also returns level and trend divergence statistics for the
+comparison. The index frames need a `Series` column naming each series, and the
+component to compare is read (in lower case) from an object called
+`selected_idx` in the global environment. This is how the CPUE update workflow
+calls it, so the chunk below is shown without being evaluated.
+
+```{r model-compare-indices, eval=FALSE}
+selected_idx <- "positive"
+
+cidx_current <- mutate(idx_pos, Series = "current")
+cidx_previous <- mutate(idx_pos_short, Series = "previous")
+
+compare_indices(
+  cidx_current,
+  CPUE_set        = "current",
+  alt_CPUE1       = cidx_previous,
+  series_alt1     = "previous",
+  seriesname_alt1 = "(previous)",
+  uncert          = TRUE
+)
+```
+
+## Comparing step-plots with `plot_step`
+
+The `compare_step_df` argument in `plot_step()` overlays a second set of step
+indices (shown in red) on each panel, allowing a direct visual comparison of
+how covariate corrections differ between two analyses. A typical use case is
+comparing the current year's model with the previous year's, to check whether
+an updated dataset has changed the influence of individual covariates.
+
+To illustrate, we fit the same positive GLM to a shorter time series (years 1--15
+only) and compare the step plots.
+
+```{r step-compare-setup}
+dat_short <- dat |> filter(as.integer(as.character(fyear)) <= 15)
+glm_pos_short <- glm(log_catch ~ fyear + area + vessel + season,
+                     data = droplevels(filter(dat_short, catch > 0)),
+                     family = gaussian())
+step_pos_short <- get_step(glm_pos_short)
+idx_pos_short  <- get_index(glm_pos_short)
+```
+
+```{r step-compare-plot, fig.height=8, fig.cap="Step-plot comparison: full series (blue) vs. years 1–15 only (red)."}
+plot_step(step_pos$step_indices,
+           compare_step_df = step_pos_short$step_indices)
+```
+
+## Comparing CDI plots with `cdi_plot_with_indicators`
+
+`cdi_plot_with_indicators()` accepts a `compare_preds_list` argument to overlay
+coefficient estimates and influence values from a second model (shown in red)
+on the same CDI panels. This lets analysts see whether the effect of a
+covariate has changed between two analyses. The shaded region in the influence
+panel shows the range of the comparison model's influence, making it easy to
+spot years where the current model diverges. The traffic-light indicators
+(coefficient change, influence out of range, sign flips) calculated by the
+function are stored in each plot's `@meta$indicators`.
+
+```{r cdi-compare, fig.height=7, fig.width=8, fig.cap="CDI comparison of the vessel term for the positive GLM: full series (blue) vs. years 1–15 (red)."}
+preds_pos       <- get_preds(glm_pos)
+preds_pos_short <- get_preds(glm_pos_short)
+cdi_compare <- cdi_plot_with_indicators(preds_pos, compare_preds_list = preds_pos_short)
+cdi_compare[["Vessel"]]
+```
+
+```{r cdi-compare-indicators}
+cdi_compare[["Vessel"]]@meta$indicators
+```
 
 # Summary
 
@@ -485,14 +618,19 @@ influence diagnostics across model frameworks:
 
 | Function | GLM | brms | sdmTMB | Description |
 |:---|:---:|:---:|:---:|:---|
-| `get_index()` | Y | Y | Y | Standardised and unstandardised indices |
-| `get_step()` | Y | Y | Y | Indices with terms added sequentially |
-| `get_influ_glm()` | Y | | | Influence metric for GLM-type models |
+| `get_index()` | Y | Y | Y | Standardised and unstandardised indices, long format (`format = "wide"` available) |
+| `get_step()` | Y | | Y | Indices with terms added sequentially (returns list with `step_indices` and `step_summary`) |
+| `get_preds()` | Y | | | Per-term predictions used in CDI and comparison plots |
 | `plot_index()` | Y | Y | Y | Index time-series with confidence bands |
-| `plot_step2()` | Y | Y | Y | Step-plot of sequential model building |
-| `plot_cdi()` | Y | | | Coefficient-Distribution-Influence diagnostic |
-| `plot_bayesian_cdi()` | | Y | | Bayesian CDI with posterior distributions |
+| `plot_step()` | Y | | Y | Step-plot of sequential model building; optional `compare_step_df` argument |
+| `compare_indices()` | Y | Y | Y | Overlay a current index on previous or alternative series, with divergence statistics |
+| `cdi_plot_with_indicators()` | Y | | | Coefficient-Distribution-Influence diagnostic per term; optional `compare_preds_list` argument and traffic-light indicators |
+| `plot_RIC()` | Y | | | Residual Implied CPUE plot by grouping variable |
+| `get_DHARMAres()`, `plot_DHARMares()` | Y | | | DHARMa scaled residuals and their four-panel diagnostic plot |
 
 By keeping the function signatures consistent, analysts can switch between a
 simple GLM-based workflow, a Bayesian workflow, and a full spatio-temporal
-standardisation without changing their diagnostic pipeline.
+standardisation without changing their diagnostic pipeline. The comparison
+functions (`compare_indices`, `compare_step_df`, `compare_preds_list`) support
+year-on-year review workflows where the stability of the index and influence
+structure needs to be assessed against a previous analysis.
