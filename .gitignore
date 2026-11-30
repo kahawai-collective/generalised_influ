@@ -39,3 +39,6 @@ vignettes/*.R
 # Shiny token, see https://shiny.rstudio.com/articles/shinyapps.html
 rsconnect/
 docs
+
+/.quarto/
+**/*.quarto_ipynb

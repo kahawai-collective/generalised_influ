@@ -198,7 +198,7 @@ get_preds <- function(fit, raw_data = NULL, year = NULL){
 #' 
 #' @param terms_labels A character vector of raw term names extracted from a model object.
 #' @return A character vector of cleanedterm labels.
-#' @importFrom stringr str_remove_all str_replace_all str_to_sentence
+#' @importFrom stringr str_remove_all str_replace str_replace_all str_to_sentence str_split str_detect
 #' @importFrom stats as.formula
 #' @export
 #'
