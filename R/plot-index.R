@@ -1,3 +1,13 @@
+# Baselines written by older Ginflu versions name the value column `median`;
+# current versions name it `mean`. Accept both, otherwise `mean` in later
+# expressions resolves to base::mean and fails ("invalid 'type' (closure)").
+use_mean_col <- function(df) {
+  if (!is.null(df) && !"mean" %in% names(df) && "median" %in% names(df)) {
+    df <- dplyr::rename(df, mean = median)
+  }
+  df
+}
+
 #' Plot the standardised and unstandardised indices
 #' 
 #' In this plot the unstandardised indices is the geometric mean of the data.
@@ -246,12 +256,7 @@ compare_indices <- function(cidx,
     
   # helper function to filter idx and add idx rescaled between -1 and 1.
 process_idx <- function(idx, series_set = NULL) {
-    # Baselines written by older Ginflu versions name the value column `median`
-    # (and Lower/Upper bounds); current versions name it `mean`. Accept both,
-    # otherwise `mean` below resolves to base::mean and min() fails.
-    if (!"mean" %in% names(idx) && "median" %in% names(idx)) {
-      idx <- dplyr::rename(idx, mean = median)
-    }
+    idx <- use_mean_col(idx)
     idx %>% 
     filter(
       if ("is_stan" %in% names(idx)) is_stan else TRUE,
@@ -472,7 +477,7 @@ plot_sos <- function(cidx,
     return(rmean)
   }
   
-  indices <- cidx %>% 
+  indices <- use_mean_col(cidx) %>% 
     filter(is_stan, is_scaled, Series %in% c(CPUE_set, ref_series), tolower(Index)==selected_idx) %>%
     mutate(is_ref = (Series == ref_series))
   
