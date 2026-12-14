@@ -1,3 +1,13 @@
+# Baselines written by older Ginflu versions name the value column `median`;
+# current versions name it `mean`. Accept both, otherwise `mean` in later
+# expressions resolves to base::mean and fails ("invalid 'type' (closure)").
+use_mean_col <- function(df) {
+  if (!is.null(df) && !"mean" %in% names(df) && "median" %in% names(df)) {
+    df <- dplyr::rename(df, mean = median)
+  }
+  df
+}
+
 #' Plot the standardised and unstandardised indices
 #' 
 #' In this plot the unstandardised indices is the geometric mean of the data.
@@ -24,6 +34,7 @@ plot_index <- function(index,
                       custom_theme = NULL, 
                       custom_palette = default_palette) {
   
+  index <- use_mean_col(index)
   # Default component "Combined", overwrite it if it does not exist
   if(length(unique(index$Index))==1) component <- unique(index$Index)
   
@@ -246,12 +257,7 @@ compare_indices <- function(cidx,
     
   # helper function to filter idx and add idx rescaled between -1 and 1.
 process_idx <- function(idx, series_set = NULL) {
-    # Baselines written by older Ginflu versions name the value column `median`
-    # (and Lower/Upper bounds); current versions name it `mean`. Accept both,
-    # otherwise `mean` below resolves to base::mean and min() fails.
-    if (!"mean" %in% names(idx) && "median" %in% names(idx)) {
-      idx <- dplyr::rename(idx, mean = median)
-    }
+    idx <- use_mean_col(idx)
     idx %>% 
     filter(
       if ("is_stan" %in% names(idx)) is_stan else TRUE,
@@ -472,7 +478,7 @@ plot_sos <- function(cidx,
     return(rmean)
   }
   
-  indices <- cidx %>% 
+  indices <- use_mean_col(cidx) %>% 
     filter(is_stan, is_scaled, Series %in% c(CPUE_set, ref_series), tolower(Index)==selected_idx) %>%
     mutate(is_ref = (Series == ref_series))
   
@@ -747,7 +753,7 @@ g3 <- g3 +
 variance_caveat <- function(index, series = NULL, format = c("html", "latex", "plain"), component = NULL) {
   format <- match.arg(format)
   if (is.null(index) || !"variance_estimable" %in% names(index)) return("")
-  index <- as.data.frame(index)
+  index <- use_mean_col(as.data.frame(index))
   if (!is.null(component) && "Index" %in% names(index)) index <- index[index$Index %in% component, , drop = FALSE]
   index <- index[!is.na(index$variance_estimable) & !index$variance_estimable, , drop = FALSE]
   if (!nrow(index)) return("")

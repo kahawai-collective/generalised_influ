@@ -13,6 +13,8 @@
 
 plot_step <- function(step_df, compare_step_df = NULL, custom_theme = NULL, custom_palette = default_palette){
   
+ step_df <- use_mean_col(step_df)
+ compare_step_df <- use_mean_col(compare_step_df)
  model_names <- levels(step_df$Model)
  has_comparision <- !is.null(compare_step_df)
 
