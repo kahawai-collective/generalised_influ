@@ -34,6 +34,7 @@ plot_index <- function(index,
                       custom_theme = NULL, 
                       custom_palette = default_palette) {
   
+  index <- use_mean_col(index)
   # Default component "Combined", overwrite it if it does not exist
   if(length(unique(index$Index))==1) component <- unique(index$Index)
   
@@ -752,7 +753,7 @@ g3 <- g3 +
 variance_caveat <- function(index, series = NULL, format = c("html", "latex", "plain"), component = NULL) {
   format <- match.arg(format)
   if (is.null(index) || !"variance_estimable" %in% names(index)) return("")
-  index <- as.data.frame(index)
+  index <- use_mean_col(as.data.frame(index))
   if (!is.null(component) && "Index" %in% names(index)) index <- index[index$Index %in% component, , drop = FALSE]
   index <- index[!is.na(index$variance_estimable) & !index$variance_estimable, , drop = FALSE]
   if (!nrow(index)) return("")
