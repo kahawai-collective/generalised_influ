@@ -344,28 +344,37 @@ get_index <- function(fit, hurdle_fit = NULL, year = NULL, probs = c(0.025, 0.97
           beta_draws <- draw_coefs(1000, cfs, V)
           dropped <- poorly_estimated_years(cfs, V, year, yrs, max_se)
           
-          # Force the levels in newdata to match the levels in raw_data
-          for (col_name in names(newdata)) {
-            if (is.factor(raw_data[[col_name]])) {
-              newdata[[col_name]] <- factor(newdata[[col_name]], 
-                                            levels = levels(raw_data[[col_name]]))
-              
-              # Accommodate situation where factors were stores as characters, otherwise model matrix creation fails
-            } else if (is.character(raw_data[[col_name]])){
-              newdata[[col_name]] <- factor(newdata[[col_name]], 
-                                            levels = sort(unique(as.character(raw_data[[col_name]]))))
-            }
+          # Force the levels in newdata to match the levels in model_data
+          mf   <- model.frame(this_model)
+          xlev <- if (!is.null(this_model$xlevels)) {
+            this_model$xlevels
+          } else {
+            stats::.getXlevels(terms(this_model), mf)
           }
+
+          for (col_name in names(newdata)) {
+            if (col_name %in% names(xlev)) {
+              newdata[[col_name]] <- factor(newdata[[col_name]], 
+                                            levels = xlev[[col_name]],
+                ordered = is.ordered(mf[[col_name]])
+                )
+                           
+          }
+        }
           
           # Model matrix for new data
-          X <- model.matrix(delete.response(terms(this_model)), data = newdata)
+          X <- model.matrix(
+            delete.response(terms(this_model)), 
+            data = newdata, 
+            xlev          = xlev,
+            contrasts.arg = this_model$contrasts)
           
           # Predicted response for new data
           draws <- exp(beta_draws %*% t(X))
           colnames(draws) <- as.character(yrs)   # not the design-matrix row names ("1", "2", ...)
           draws <- draws[, !(colnames(draws) %in% dropped), drop = FALSE]
           
-        }
+          }
         
         # Rearrange df for index derivation
         if (is.null(colnames(draws))) colnames(draws) <- yrs
